@@ -6567,6 +6567,7 @@ function buildAdminRelocationOperations({ current, works = [], conflicts = [], u
   const newMeta = {
     ...oldObs.meta,
     servico_a_definir: !assigned,
+    unidade_convocada: d.unidade,
     realocado_por: actor,
     realocado_em: timestamp
   };
