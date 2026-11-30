@@ -5673,12 +5673,21 @@ __name(isSafeUnitName, "isSafeUnitName");
 
 // src/data.js
 var supervisors = ["EDUARDO", "FELIPE", "GABRIEL", "JOEL", "NETO", "SOARES", "VICTOR", "DJOUNE XAVIER"];
+const legacySupervisorStartDates = Object.freeze({"EDUARDO":"2026-09-16","FELIPE":"2026-09-28","GABRIEL":"2026-09-16","JOEL":"2026-09-16","NETO":"2026-09-16","SOARES":"2026-09-16","VICTOR":"2026-09-16","DJOUNE XAVIER":"2026-11-24"});
+function supervisorStartDatesFromRegistry(rows, config) {
+  const dates = Object.create(null);
+  for (const row of rows || []) if (row.supervisor && /^\d{4}-\d{2}-\d{2}$/.test(String(row.start_date))) dates[row.supervisor] = String(row.start_date);
+  Object.assign(dates, legacySupervisorStartDates);
+  for (const [name, date] of Object.entries(config?.supervisorStartDates || {})) if (/^\d{4}-\d{2}-\d{2}$/.test(String(date))) dates[name] = String(date);
+  return dates;
+}
 async function readDatabase(sql, { auditUser = null, includeAudit = true } = {}) {
-  const names = ["colaboradores", "obras", "convocacoes", "apontamentos", "servicos_apontamento", "indisponibilidades", "conflitos_convocacao", "auditoria", "engenheiros_teams", "cobrancas_teams", "settings", "version"];
+  const names = ["colaboradores", "obras", "convocacoes", "apontamentos", "servicos_apontamento", "indisponibilidades", "conflitos_convocacao", "auditoria", "engenheiros_teams", "cobrancas_teams", "settings", "version", "supervisor_registry"];
   const auditQuery = !includeAudit ? sql`SELECT id,entidade,entidade_id,acao,usuario,ocorrido_em FROM auditoria WHERE false` : auditUser ? sql`SELECT id,entidade,entidade_id,acao,usuario,ocorrido_em FROM auditoria WHERE usuario=${auditUser} ORDER BY id` : sql`SELECT id,entidade,entidade_id,acao,usuario,ocorrido_em FROM auditoria ORDER BY id`;
-  const result = await sql.transaction([sql`SELECT * FROM colaboradores ORDER BY id`, sql`SELECT * FROM obras ORDER BY id`, sql`SELECT * FROM convocacoes ORDER BY id`, sql`SELECT * FROM apontamentos ORDER BY id`, sql`SELECT * FROM servicos_apontamento ORDER BY id`, sql`SELECT * FROM indisponibilidades ORDER BY id`, sql`SELECT * FROM conflitos_convocacao ORDER BY id`, auditQuery, sql`SELECT * FROM engenheiros_teams ORDER BY engenheiro`, sql`SELECT * FROM cobrancas_teams ORDER BY id`, sql`SELECT data FROM aproar_web_settings WHERE id=1`, sql`SELECT aproar_web_fingerprint() AS version`], { isolationLevel: "RepeatableRead", readOnly: true });
+  const result = await sql.transaction([sql`SELECT * FROM colaboradores ORDER BY id`, sql`SELECT * FROM obras ORDER BY id`, sql`SELECT * FROM convocacoes ORDER BY id`, sql`SELECT * FROM apontamentos ORDER BY id`, sql`SELECT * FROM servicos_apontamento ORDER BY id`, sql`SELECT * FROM indisponibilidades ORDER BY id`, sql`SELECT * FROM conflitos_convocacao ORDER BY id`, auditQuery, sql`SELECT * FROM engenheiros_teams ORDER BY engenheiro`, sql`SELECT * FROM cobrancas_teams ORDER BY id`, sql`SELECT data FROM aproar_web_settings WHERE id=1`, sql`SELECT aproar_web_fingerprint() AS version`, sql`SELECT supervisor, to_char(created_at AT TIME ZONE 'America/Fortaleza', 'YYYY-MM-DD') AS start_date FROM aproar_supervisor_access`], { isolationLevel: "RepeatableRead", readOnly: true });
   const raw = Object.fromEntries(names.map((n, i) => [n, result[i]])), state = mapNeonData(raw);
   const config = raw.settings[0]?.data || {};
+  state.supervisorStartDates = supervisorStartDatesFromRegistry(raw.supervisor_registry, config);
   Object.assign(state, { units: [...new Set([...Array.isArray(config.units) ? config.units : [], ...state.obras.map((o) => o.unidade)].filter(isSafeUnitName))].sort((a2, b2) => a2.localeCompare(b2, "pt-BR")), unitOwners: config.unitOwners || {}, semConvocacoesUnidade: Array.isArray(config.semConvocacoesUnidade) ? config.semConvocacoesUnidade : [], dispensasPendenciaConvocacao: Array.isArray(config.dispensasPendenciaConvocacao) ? config.dispensasPendenciaConvocacao : [], dispensasPendenciaApontamento: Array.isArray(config.dispensasPendenciaApontamento) ? config.dispensasPendenciaApontamento : [], teamsAutomation: config.teamsAutomation || false, teamsMessage: config.teamsMessage || "", teamsHistory: [...(raw.cobrancas_teams || []).map((x2) => ({ id: String(x2.id), data: x2.enviado_em, supervisor: x2.engenheiro, quantidade: x2.qtd_pendentes, status: x2.status, detalhe: x2.mensagem })), ...config.teamsHistory || []] });
   state.teamsConfig = Object.fromEntries(raw.engenheiros_teams.map((x2) => [x2.engenheiro, { email: x2.email_teams || "", ativo: x2.ativo }]));
   return { raw, state, version: raw.version[0].version };
@@ -7396,7 +7405,7 @@ var worker_default = {
           const action = body.acao, reason = String(body.motivo || "").trim(), tipo = String(body.tipo || "convocacao");
           const validDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date2) && !Number.isNaN(Date.parse(date2 + "T12:00:00Z")) && (/* @__PURE__ */ new Date(date2 + "T12:00:00Z")).toISOString().slice(0, 10) === date2;
           const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit" }).format(/* @__PURE__ */ new Date());
-          if (!supervisors.includes(supervisor) || !validDate || date2 < (supervisor === "FELIPE" ? "2026-09-28" : "2026-09-16") || date2 > today || !["dispensar", "reativar"].includes(action) || !["convocacao", "apontamento"].includes(tipo) || reason.length < 5 || reason.length > 500)
+          if (!supervisors.includes(supervisor) || !validDate || date2 > today || !["dispensar", "reativar"].includes(action) || !["convocacao", "apontamento"].includes(tipo) || reason.length < 5 || reason.length > 500)
             return json({ error: "Informe supervisor, data monitorada e justificativa v\xE1lida (5 a 500 caracteres)." }, 400);
           const digest = await sha(JSON.stringify(body));
           const previous = await sql`SELECT actor,payload_hash FROM aproar_web_requests WHERE id=${body.requestId}`;
@@ -7408,6 +7417,9 @@ var worker_default = {
             const settings = await sql`SELECT data FROM aproar_web_settings WHERE id=1`;
             if (!settings.length) throw Object.assign(Error("Configura\xE7\xE3o de indicadores indispon\xEDvel."), { status: 503 });
             const config = settings[0].data || {};
+            const registry = await sql`SELECT supervisor, to_char(created_at AT TIME ZONE 'America/Fortaleza', 'YYYY-MM-DD') AS start_date FROM aproar_supervisor_access WHERE supervisor=${supervisor}`;
+            const startDate = supervisorStartDatesFromRegistry(registry, config)[supervisor];
+            if (action === "dispensar" && (!startDate || date2 < startDate)) throw Object.assign(Error("Data anterior ao início de monitoramento do supervisor."), { status: 400 });
             const field2 = tipo === "convocacao" ? "dispensasPendenciaConvocacao" : "dispensasPendenciaApontamento";
             const history = Array.isArray(config[field2]) ? config[field2] : [];
             if (history.length > 5e4) throw Object.assign(Error("Limite de dispensas atingido."), { status: 400 });
