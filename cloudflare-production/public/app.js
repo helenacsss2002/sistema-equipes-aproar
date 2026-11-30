@@ -1283,10 +1283,36 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
     $('#form-retro').addEventListener('input',retroCapture);
     $('#form-retro').addEventListener('change',retroCapture);
     $('#form-retro').noValidate=true;
-    $('#form-retro').onsubmit = (e) => {
+    $('#form-retro').onsubmit = async (e) => {
       e.preventDefault();
+      if(onlineSaving||onlineQueued)return;
       try{
-      storeRetroDraft(); // Rascunho do formulário permanece até confirmação e conferência do Neon.
+      const draftSaved=storeRetroDraft(); // Rascunho permanece até confirmação do Neon.
+      // O bloqueio local também pode resultar de uma releitura interrompida.
+      // Consultar a autorização real antes de alterar o estado ou enviar o POST.
+      if(perfilAtual==='SUPERVISOR'&&!onlineWritable&&onlineSession?.role==='SUPERVISOR'){
+        if(!draftSaved)return showToast('Não foi possível preservar o rascunho. Nenhum apontamento foi enviado.',true);
+        const draft=readStoredDraft(retroKey),oldVersion=onlineVersion,oldUser=onlineSession.user;
+        onlineSaving=true;lockOnline(true);
+        let current;
+        try{current=await restoreOnlineSession();}
+        finally{onlineSaving=false;lockOnline(false);}
+        if(current?.session?.role!=='SUPERVISOR'||current.session.user!==oldUser)
+          return showToast('A sessão mudou. Entre novamente e confira o rascunho antes de salvar.',true);
+        if(current.writesEnabled!==true){
+          const message='O servidor informou que a gravação continua indisponível. Rascunho preservado; nenhum novo envio foi efetuado.';
+          showToast(message,true);showSaveFeedback(message,true);return;
+        }
+        if(!draft||draft.supervisor!==oldUser)return showToast('Rascunho não localizado. Nenhum envio foi efetuado.',true);
+        applyOnline(current);
+        recoverRetroDraft(draft);
+        storeRetroDraft();
+        if(current.version!==oldVersion){
+          const message='Gravação restabelecida. Os dados do banco mudaram: confira o rascunho recuperado e clique em Salvar novamente.';
+          const node=$('#retro-save-status');if(node){node.className='notice warning section';node.textContent=message;}
+          showToast(message);return;
+        }
+      }
       const dataServico = $('#retro-data').value;
       if (!dataServico) return toast('Escolha a data do serviço.', true);if(dataServico>isoToday())return toast('O apontamento retroativo não aceita data futura.',true);
       const ids = alphabeticalPersonIds($$('input[name="retro-colab"]:checked').map(x=>x.value));
@@ -3521,7 +3547,7 @@ function renderEquipeDia(){
     const attempts=readOnly?3:1;
     for(let attempt=0;attempt<attempts;attempt++){
       try{
-        const response=await fetch(path,{credentials:'same-origin',...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});
+        const response=await fetch(path,{credentials:'same-origin',...(readOnly?{cache:'no-store'}:{}),...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});
         const contentType=response.headers.get('content-type')||'';
         let data;
         if(contentType.toLowerCase().includes('application/json')){
