@@ -5686,12 +5686,22 @@ __name(isSafeUnitName, "isSafeUnitName");
 
 // src/data.js
 var supervisors = ["EDUARDO", "FELIPE", "GABRIEL", "JOEL", "NETO", "SOARES", "VICTOR", "DJOUNE XAVIER"];
+const legacySupervisorStartDates = Object.freeze({"EDUARDO":"2026-09-16","FELIPE":"2026-09-28","GABRIEL":"2026-09-16","JOEL":"2026-09-16","NETO":"2026-09-16","SOARES":"2026-09-16","VICTOR":"2026-09-16","DJOUNE XAVIER":"2026-11-24"});
+function supervisorStartDatesFromRegistry(rows, config) {
+  const dates = Object.create(null);
+  for (const row of rows || []) if (row.supervisor && /^\d{4}-\d{2}-\d{2}$/.test(String(row.start_date))) dates[row.supervisor] = String(row.start_date);
+  Object.assign(dates, legacySupervisorStartDates);
+  for (const [name, date] of Object.entries(config?.supervisorStartDates || {})) if (/^\d{4}-\d{2}-\d{2}$/.test(String(date))) dates[name] = String(date);
+  return dates;
+}
+
 async function readDatabase(sql, { auditUser = null, includeAudit = true } = {}) {
-  const names = ["colaboradores", "obras", "convocacoes", "apontamentos", "servicos_apontamento", "indisponibilidades", "conflitos_convocacao", "auditoria", "engenheiros_teams", "cobrancas_teams", "settings", "version"];
+  const names = ["colaboradores", "obras", "convocacoes", "apontamentos", "servicos_apontamento", "indisponibilidades", "conflitos_convocacao", "auditoria", "engenheiros_teams", "cobrancas_teams", "settings", "version", "supervisor_registry"];
   const auditQuery = !includeAudit ? sql`SELECT id,entidade,entidade_id,acao,usuario,ocorrido_em FROM auditoria WHERE false` : auditUser ? sql`SELECT id,entidade,entidade_id,acao,usuario,ocorrido_em FROM auditoria WHERE usuario=${auditUser} ORDER BY id` : sql`SELECT id,entidade,entidade_id,acao,usuario,ocorrido_em FROM auditoria ORDER BY id`;
-  const result = await sql.transaction([sql`SELECT * FROM colaboradores ORDER BY id`, sql`SELECT * FROM obras ORDER BY id`, sql`SELECT * FROM convocacoes ORDER BY id`, sql`SELECT * FROM apontamentos ORDER BY id`, sql`SELECT * FROM servicos_apontamento ORDER BY id`, sql`SELECT * FROM indisponibilidades ORDER BY id`, sql`SELECT * FROM conflitos_convocacao ORDER BY id`, auditQuery, sql`SELECT * FROM engenheiros_teams ORDER BY engenheiro`, sql`SELECT * FROM cobrancas_teams ORDER BY id`, sql`SELECT data FROM aproar_web_settings WHERE id=1`, sql`SELECT aproar_web_fingerprint() AS version`], { isolationLevel: "RepeatableRead", readOnly: true });
+  const result = await sql.transaction([sql`SELECT * FROM colaboradores ORDER BY id`, sql`SELECT * FROM obras ORDER BY id`, sql`SELECT * FROM convocacoes ORDER BY id`, sql`SELECT * FROM apontamentos ORDER BY id`, sql`SELECT * FROM servicos_apontamento ORDER BY id`, sql`SELECT * FROM indisponibilidades ORDER BY id`, sql`SELECT * FROM conflitos_convocacao ORDER BY id`, auditQuery, sql`SELECT * FROM engenheiros_teams ORDER BY engenheiro`, sql`SELECT * FROM cobrancas_teams ORDER BY id`, sql`SELECT data FROM aproar_web_settings WHERE id=1`, sql`SELECT aproar_web_fingerprint() AS version`, sql`SELECT supervisor, to_char(created_at AT TIME ZONE 'America/Fortaleza', 'YYYY-MM-DD') AS start_date FROM aproar_supervisor_access WHERE active=true`], { isolationLevel: "RepeatableRead", readOnly: true });
   const raw = Object.fromEntries(names.map((n, i) => [n, result[i]])), state = mapNeonData(raw);
   const config = raw.settings[0]?.data || {};
+  state.supervisorStartDates = supervisorStartDatesFromRegistry(raw.supervisor_registry, config);
   Object.assign(state, { units: [...new Set([...Array.isArray(config.units) ? config.units : [], ...state.obras.map((o) => o.unidade)].filter(isSafeUnitName))].sort((a2, b2) => a2.localeCompare(b2, "pt-BR")), unitOwners: config.unitOwners || {}, semConvocacoesUnidade: Array.isArray(config.semConvocacoesUnidade) ? config.semConvocacoesUnidade : [], dispensasPendenciaConvocacao: Array.isArray(config.dispensasPendenciaConvocacao) ? config.dispensasPendenciaConvocacao : [], dispensasPendenciaApontamento: Array.isArray(config.dispensasPendenciaApontamento) ? config.dispensasPendenciaApontamento : [], teamsAutomation: config.teamsAutomation || false, teamsMessage: config.teamsMessage || "", teamsHistory: [...(raw.cobrancas_teams || []).map((x2) => ({ id: String(x2.id), data: x2.enviado_em, supervisor: x2.engenheiro, quantidade: x2.qtd_pendentes, status: x2.status, detalhe: x2.mensagem })), ...config.teamsHistory || []] });
   state.teamsConfig = Object.fromEntries(raw.engenheiros_teams.map((x2) => [x2.engenheiro, { email: x2.email_teams || "", ativo: x2.ativo }]));
   return { raw, state, version: raw.version[0].version };
@@ -7424,7 +7434,7 @@ var worker_default = {
           const action = body.acao, reason = String(body.motivo || "").trim(), tipo = String(body.tipo || "convocacao");
           const validDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date2) && !Number.isNaN(Date.parse(date2 + "T12:00:00Z")) && (/* @__PURE__ */ new Date(date2 + "T12:00:00Z")).toISOString().slice(0, 10) === date2;
           const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit" }).format(/* @__PURE__ */ new Date());
-          if (!supervisors.includes(supervisor) || !validDate || date2 < (supervisor === "FELIPE" ? "2026-09-28" : "2026-09-16") || date2 > today || !["dispensar", "reativar"].includes(action) || !["convocacao", "apontamento"].includes(tipo) || reason.length < 5 || reason.length > 500)
+          if (!supervisor || !validDate || date2 > today || !["dispensar", "reativar"].includes(action) || !["convocacao", "apontamento"].includes(tipo) || reason.length < 5 || reason.length > 500)
             return json({ error: "Informe supervisor, data monitorada e justificativa v\xE1lida (5 a 500 caracteres)." }, 400);
           const digest = await sha(JSON.stringify(body));
           const previous = await sql`SELECT actor,payload_hash FROM aproar_web_requests WHERE id=${body.requestId}`;
@@ -7436,6 +7446,9 @@ var worker_default = {
             const settings = await sql`SELECT data FROM aproar_web_settings WHERE id=1`;
             if (!settings.length) throw Object.assign(Error("Configura\xE7\xE3o de indicadores indispon\xEDvel."), { status: 503 });
             const config = settings[0].data || {};
+            const registry = await sql`SELECT supervisor, to_char(created_at AT TIME ZONE 'America/Fortaleza', 'YYYY-MM-DD') AS start_date FROM aproar_supervisor_access WHERE active=true AND supervisor=${supervisor}`;
+            const startDate = supervisorStartDatesFromRegistry(registry, config)[supervisor];
+            if (!startDate || (action === "dispensar" && date2 < startDate)) throw Object.assign(Error("Data anterior ao início de monitoramento do supervisor ou cadastro inexistente."), { status: 400 });
             const field2 = tipo === "convocacao" ? "dispensasPendenciaConvocacao" : "dispensasPendenciaApontamento";
             const history = Array.isArray(config[field2]) ? config[field2] : [];
             if (history.length > 5e4) throw Object.assign(Error("Limite de dispensas atingido."), { status: 400 });
@@ -7644,6 +7657,28 @@ var worker_default = {
       }
       if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "M\xE9todo n\xE3o permitido." }, 405);
       if (env.ASSETS) {
+        // Compatibilidade com assets já publicados em 26/11: manter todos os arquivos existentes.
+        if (request.method === "GET" && (path === "/app.js" || path === "/" || path === "/index.html")) {
+          const sourceResponse = await env.ASSETS.fetch(new Request(request.url, {method:"GET", headers:{"Accept":"*/*"}}));
+          if (sourceResponse.ok && sourceResponse.status === 200) {
+            const source = await sourceResponse.text();
+            let patched = source;
+            if (path === "/app.js" && !source.includes("function supervisorStartDate(")) {
+              const pairs = [["  function diasSemConvocacao(supervisores=SUPERVISORES,inicio='2026-09-16',fim=isoToday()){","  // O início de cobrança vem do cadastro, não do primeiro serviço do novo supervisor.\n  const LEGACY_SUPERVISOR_START = Object.freeze({'EDUARDO':'2026-09-16','FELIPE':'2026-09-28','GABRIEL':'2026-09-16','JOEL':'2026-09-16','NETO':'2026-09-16','SOARES':'2026-09-16','VICTOR':'2026-09-16','DJOUNE XAVIER':'2026-11-24'});\n  function supervisorStartDate(supervisor){\n    const start=state.supervisorStartDates?.[supervisor]||LEGACY_SUPERVISOR_START[supervisor];\n    return typeof start==='string'&&/^\\d{4}-\\d{2}-\\d{2}$/.test(start)?start:null;\n  }\n  function supervisorDateMonitored(supervisor,date){\n    const start=supervisorStartDate(supervisor);\n    return Boolean(start&&date>=start);\n  }\n  function supervisoresMonitorados(){return [...new Set([...SUPERVISORES,...Object.keys(state.supervisorStartDates||{})])].sort((a,b)=>a.localeCompare(b,'pt-BR'));}\n  function diasSemConvocacao(supervisores=supervisoresMonitorados(),inicio='2026-09-16',fim=isoToday()){",false],["      let start=inicio>'2026-09-16'?inicio:'2026-09-16';\n      if(supervisor==='FELIPE'&&start<'2026-09-28')start='2026-09-28';","      const registered=supervisorStartDate(supervisor);\n      if(!registered)continue;\n      const start=inicio>registered?inicio:registered;",false],["c => !completeConv(c) && now() >= deadlineApontamento(c.dataServico)","c => supervisorDateMonitored(c.supervisor,c.dataServico) && !completeConv(c) && now() >= deadlineApontamento(c.dataServico)",true],["c.supervisor===s&&!completeConv(c)&&now()>=deadlineApontamento(c.dataServico)","c.supervisor===s&&supervisorDateMonitored(s,c.dataServico)&&!completeConv(c)&&now()>=deadlineApontamento(c.dataServico)",true],["Felipe é considerado a partir de 28/09/2026.","Cada supervisor é monitorado a partir de sua data de início cadastrada.",true],["Felipe é considerado a partir de 28/09.","Cada supervisor é monitorado a partir de sua data de início cadastrada.",true],["diasSemConvocacao(perfilAtual==='SUPERVISOR'?[supervisorAtual]:SUPERVISORES)","diasSemConvocacao(perfilAtual==='SUPERVISOR'?[supervisorAtual]:supervisoresMonitorados())",false],["diasSemConvocacao(SUPERVISORES,","diasSemConvocacao(supervisoresMonitorados(),",true],["const linhas = SUPERVISORES.map(s =>","const linhas = supervisoresMonitorados().map(s =>",false],["reportFilters.supervisor==='Todos'?SUPERVISORES:[reportFilters.supervisor]","reportFilters.supervisor==='Todos'?supervisoresMonitorados():[reportFilters.supervisor]",true],["const pendingAp=SUPERVISORES.flatMap(s=>","const pendingAp=supervisoresMonitorados().flatMap(s=>",true],["const gaps=SUPERVISORES.map(s=>","const gaps=supervisoresMonitorados().map(s=>",true],["const summary=SUPERVISORES.map(s=>","const summary=supervisoresMonitorados().map(s=>",true]];
+              if (pairs.every(([from])=>source.includes(from))) {
+                for (const [from,to,all] of pairs) patched = all ? patched.replaceAll(from,()=>to) : patched.replace(from,()=>to);
+              } else console.error("APROAR supervisor start patch: asset layout changed; static asset preserved");
+            } else if (path !== "/app.js") patched = source.replace("/app.js?v=aproar-extras-seinfra-20261126-1", "/app.js?v=aproar-inicio-supervisor-20261130-2");
+            if (patched !== source || path === "/app.js") {
+              const hh = new Headers(sourceResponse.headers);
+              for (const [k,v] of Object.entries(common)) hh.set(k,v);
+              hh.set("content-security-policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+              hh.set("cache-control","no-store"); hh.delete("etag"); hh.delete("content-length"); hh.delete("content-encoding"); hh.delete("last-modified");
+              if (path === "/app.js") hh.set("content-type","application/javascript; charset=utf-8");
+              return new Response(patched,{status:200,headers:hh});
+            }
+          }
+        }
         const response = await env.ASSETS.fetch(request);
         const headers = new Headers(response.headers);
         for (const [k, v2] of Object.entries(common)) headers.set(k, v2);
