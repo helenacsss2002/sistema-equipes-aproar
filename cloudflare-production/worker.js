@@ -6204,6 +6204,7 @@ function buildOperations(db, next, session, timestamp = (/* @__PURE__ */ new Dat
       if (oldPoint && Number(ap.i.ajudaCusto ?? 0) !== Number(oldPoint.ajudaCusto ?? 0) && session.role !== "FINANCEIRO" && (session.role !== "SUPERVISOR" || financeLocked)) fail("Somente o Financeiro pode alterar passagens/ajuda de custo ap\xF3s o ajuste financeiro.", 403);
       const ss2 = normServices(ap.i);
       const rawBonuses=ap.i.servicos||[];
+      if((oldPoint?.servicos||[]).some(s=>Number(s.acordo)>0)&&(!rawBonuses.length||rawBonuses.some(s=>!Object.prototype.hasOwnProperty.call(s,"acordo")))) fail("Atualize o sistema antes de alterar um apontamento com bonificações por serviço. Nenhum valor foi alterado.",409);
       if(rawBonuses.some((s,index)=>!finite(s.acordo??0)||String(s.acordoObs||"").length>2000||(Number(s.acordo)>0&&(index===0||!String(s.acordoObs||"").trim()||!present(ap.i.status))))) fail("Bonificação por serviço exige valor válido, justificativa e presença.");
       if(money(ss2.reduce((sum,s)=>sum+s.acordo,0))>money(Number(ap.i.acordo))) fail("O acordo total deve incluir todas as bonificações por serviço.");
       if (present(ap.i.status) && (!ss2.length || ss2.some((s) => !works.has(s.obraId)))) fail("Defina servi\xE7os cadastrados para o colaborador. Os servi\xE7os podem pertencer a qualquer unidade.");
