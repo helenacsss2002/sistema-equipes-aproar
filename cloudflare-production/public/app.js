@@ -778,7 +778,7 @@
             title="Remover somente esta inclusão ainda sem apontamento">×</button>`:''}
       </div>`;
     }).join('')}<details class="section"><summary>Incluir colaborador que não estava na convocação</summary><select class="control" id="admin-ap-add-${index}"><option value="">Selecione</option>${options(alphabeticalPeople(COLABORADORES.filter(c=>!c.inativo&&!conv.colaboradores.includes(c.id))))}</select><button class="btn btn-secondary section" id="admin-ap-include-${index}" type="button">Incluir na equipe</button></details><div class="form-actions"><button class="btn btn-primary">${ap?'Atualizar':'Salvar'} apontamento · ${escapeHtml(conv.turno)}</button></div></form></section>`;}).join(''):'<div class="empty">Nenhuma convocação nesta data para o supervisor selecionado. Use o retroativo para um serviço sem convocação prévia.</div>';bindServiceRows();convs.forEach((conv,index)=>{const form=$('#admin-ap-form-'+index);bindPersonSearch(form.querySelector('.admin-person-search'),()=>[...form.querySelectorAll('.person-card')]);form.noValidate=true;form.onsubmit=e=>{e.preventDefault();const itens=readPersonRows(conv.colaboradores,form);if(!validateExtraAmounts(itens,form))return;if(!validServices(itens,conv.unidade))return;if(!applyInlineExtras(itens,conv.dataServico,conv.supervisor))return;const ap=apForConv(conv.id);if(ap){ap.itens=itens;ap.atualizadoEm=now().toISOString();}else state.apontamentos.push({id:uid('ap'),convocacaoId:conv.id,supervisor:conv.supervisor,executor:'CONTROLADORIA',dataServico:conv.dataServico,apontadoEm:now().toISOString(),retroativo:false,itens});audit('Apontamento administrativo',conv.supervisor+' · '+conv.unidade);captureAdminApDrafts();
-    const serviceKey=x=>String(x.obraId||'')+'|'+String(x.periodo||'Integral')+'|'+String(x.extra||'Não')+'|'+Boolean(x.extraIndependente);
+    const serviceKey=x=>String(x.obraId||'')+'|'+String(x.periodo||'Integral')+'|'+String(x.extra||'Não')+'|'+Boolean(x.extraIndependente)+'|'+serviceBonusKey(x);
     const verifyAdminServices=confirmed=>{
       const persistedConv=(confirmed?.convocacoes||[]).find(c=>String(c.id)===String(conv.id));
       const persisted=(confirmed?.apontamentos||[]).find(a=>String(a.convocacaoId)===String(persistedConv?.id));
@@ -786,7 +786,7 @@
       return itens.every(i=>{
         const saved=persisted.itens?.find(x=>String(x.colaboradorId)===String(i.colaboradorId));
         if(!saved)return false;
-        return JSON.stringify((saved.servicos||[]).map(serviceKey).sort())===
+        return roundMoney(Number(saved.acordo)||0)===roundMoney(Number(i.acordo)||0)&&JSON.stringify((saved.servicos||[]).map(serviceKey).sort())===
           JSON.stringify((i.servicos||[]).map(serviceKey).sort());
       });
     };
@@ -804,12 +804,15 @@
   function allocationWorkLabel(obra,additional=false){
     return additional?obra.unidade+' · '+obra.nome:obra.nome;
   }
+  function serviceBonusTotal(services){return roundMoney((services||[]).reduce((sum,s)=>sum+(Number(s.acordo)||0),0));}
+  function serviceBonusKey(s){return JSON.stringify([roundMoney(Number(s.acordo)||0),String(s.acordoObs||'').trim()]);}
+  function serviceBonusSignature(services){return JSON.stringify((services||[]).filter(s=>Number(s.acordo)>0).map(s=>[String(s.obraId||''),String(s.periodo||'Integral'),serviceBonusKey(s)]).sort());}
   function allocationRow(unit,service={},index=0){
     const additional=index>0;
     const works=OBRAS.filter(o=>additional||o.unidade===unit),listId='service-works-'+(++serviceListSeq);
     const selected=works.find(o=>String(o.id)===String(service.obraId||''));
     const tipoExtra=EXTRA_OPTIONS.includes(service.extra)?service.extra:'Não';
-    return `<div class="allocation-row"><div>${field(index?'Obra / Serviço adicional '+index:'Obra / Serviço',`<input class="control service-work" data-work-id="${escapeHtml(selected?.id||'')}" list="${listId}" value="${escapeHtml(selected?allocationWorkLabel(selected,additional):'')}" placeholder="Selecione ou digite para buscar a obra..." autocomplete="off"><datalist id="${listId}">${works.map(o=>`<option value="${escapeHtml(allocationWorkLabel(o,additional))}"></option>`).join('')}</datalist>`)}</div><div>${field('Período',`<select class="control service-period">${['Integral','Manhã','Tarde','Noite'].map(x=>`<option ${x===(service.periodo||'Integral')?'selected':''}>${x}</option>`).join('')}</select>`)}</div>${additional?`<div>${field('Houve extra? · custo integral SEINFRA nesta obra',`<select class="control service-extra" aria-label="Extra do serviço adicional ${index}">${APONTAMENTO_EXTRA_OPTIONS.map(([value,label])=>`<option value="${escapeHtml(value)}" ${tipoExtra===value?'selected':''}>${escapeHtml(label)}</option>`).join('')}</select>`)}</div><div class="additional-service-independent"><label><input type="checkbox" class="service-extra-independent" ${service.extraIndependente?'checked':''}> Serviço independente: apenas a extra nesta obra, sem rateio da diária</label></div>`:''}</div>`;
+    return `<div class="allocation-row"><div>${field(index?'Obra / Serviço adicional '+index:'Obra / Serviço',`<input class="control service-work" data-work-id="${escapeHtml(selected?.id||'')}" list="${listId}" value="${escapeHtml(selected?allocationWorkLabel(selected,additional):'')}" placeholder="Selecione ou digite para buscar a obra..." autocomplete="off"><datalist id="${listId}">${works.map(o=>`<option value="${escapeHtml(allocationWorkLabel(o,additional))}"></option>`).join('')}</datalist>`)}</div><div>${field('Período',`<select class="control service-period">${['Integral','Manhã','Tarde','Noite'].map(x=>`<option ${x===(service.periodo||'Integral')?'selected':''}>${x}</option>`).join('')}</select>`)}</div>${additional?`<div>${field('Houve extra? · custo integral SEINFRA nesta obra',`<select class="control service-extra" aria-label="Extra do serviço adicional ${index}">${APONTAMENTO_EXTRA_OPTIONS.map(([value,label])=>`<option value="${escapeHtml(value)}" ${tipoExtra===value?'selected':''}>${escapeHtml(label)}</option>`).join('')}</select>`)}</div><div class="additional-service-independent"><label><input type="checkbox" class="service-extra-independent" ${service.extraIndependente?'checked':''}> Serviço independente: apenas extra / bonificação nesta obra, sem rateio da diária</label></div><div>${field('Acordos / Bonificações deste serviço (R$)',`<input class="control service-bonus" type="number" min="0" max="10000000" step="0.01" value="${Number(service.acordo)||0}">`)}</div><div>${field('Justificativa do acordo deste serviço',`<input class="control service-bonus-obs" maxlength="2000" value="${escapeHtml(service.acordoObs||'')}" placeholder="Obrigatória se houver bonificação">`)}</div>`:''}</div>`;
   }
   function itemServices(item,defaultObra){
     if(item?.servicos?.length)return item.servicos;
@@ -843,7 +846,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
  return `<div class="person-row person-card" data-person="${cid}" data-unit="${escapeHtml(unit)}" data-extra-original="0" data-finance-adjusted="${item?.financeAdjusted?'true':'false'}" data-financeiro-original="${Number(item?.financeiro)||0}" data-ajuda-custo="${Number(item?.ajudaCusto)||0}"><div class="person-name">${escapeHtml(c?.nome||cid)}<br><small>${escapeHtml(c?.funcao||'')} · ${escapeHtml(unit)}</small></div>
  <div class="person-top">${field('Status',`<select class="control row-status">${STATUS_OPTIONS.map(x=>`<option ${x===(item?.status||'Presente (Integral)')?'selected':''}>${x}</option>`).join('')}</select>`)}</div>${c?.avulso==='Sim'?`<div class="form-grid section">${field('Diárias trabalhadas · avulso (custo da Controladoria)',`<select class="control row-avulso-diaria">${AVULSO_DIARIA_OPTIONS.map(x=>`<option value="${x}" ${x===(item?.tipoDiariaAvulso||'Diária')?'selected':''}>${x}</option>`).join('')}</select>`)}</div>`:''}
  <div class="person-services"><div class="allocations principal-service">${allocationRow(unit,services[0],0)}</div>
- <div class="form-grid">${field('Houve extra?',`<select class="control row-extra" aria-label="Houve extra?">${APONTAMENTO_EXTRA_OPTIONS.map(([value,label])=>`<option value="${value}" ${extraValue===value?'selected':''}>${label}</option>`).join('')}${extraEnabled&&!APONTAMENTO_EXTRA_OPTIONS.some(([value])=>value===extraValue)?`<option value="${escapeHtml(extraValue)}" selected>${escapeHtml(extraValue)} (registro anterior)</option>`:''}</select>`)}${field('Valor da Extra Disponível (R$)',`<input class="control row-extra-value" type="number" min="0" step="0.01" value="${extraAmount?extraAmount.toFixed(2):''}"  title="Pode preencher mesmo com Houve extra? = Não. Obrigatório apenas quando houver extra." aria-label="Valor da Extra Disponível">`)}${Number(item?.financeiro)>0?field('Valor complementar já registrado (R$)',`<input class="control row-financeiro-historico" type="number" readonly value="${Number(item.financeiro).toFixed(2)}" title="Lançamento anterior preservado, sem edição pelo supervisor">`):''}${field('Acordos / Bonificações (R$)',`<input class="control row-acordo" type="number" min="0" step="0.01" value="${item?.acordo||0}">`)}${perfilAtual==='SUPERVISOR'?field('Passagens/Ajuda de custo (R$)',`<input class="control row-ajuda-custo" type="number" min="0" step="0.01" list="passagens-ajuda-valores" value="${Number(item?.ajudaCusto)||0}" ${isFinancialEditingLocked(serviceDate,item)&&!isApprovedFinancial(serviceDate,cid,'Passagem / ajuda de custo')?'readonly title="Valor confirmado pelo Financeiro"':''}>`):''}</div>
+ <div class="form-grid">${field('Houve extra?',`<select class="control row-extra" aria-label="Houve extra?">${APONTAMENTO_EXTRA_OPTIONS.map(([value,label])=>`<option value="${value}" ${extraValue===value?'selected':''}>${label}</option>`).join('')}${extraEnabled&&!APONTAMENTO_EXTRA_OPTIONS.some(([value])=>value===extraValue)?`<option value="${escapeHtml(extraValue)}" selected>${escapeHtml(extraValue)} (registro anterior)</option>`:''}</select>`)}${field('Valor da Extra Disponível (R$)',`<input class="control row-extra-value" type="number" min="0" step="0.01" value="${extraAmount?extraAmount.toFixed(2):''}"  title="Pode preencher mesmo com Houve extra? = Não. Obrigatório apenas quando houver extra." aria-label="Valor da Extra Disponível">`)}${Number(item?.financeiro)>0?field('Valor complementar já registrado (R$)',`<input class="control row-financeiro-historico" type="number" readonly value="${Number(item.financeiro).toFixed(2)}" title="Lançamento anterior preservado, sem edição pelo supervisor">`):''}${field('Acordos / Bonificações gerais (R$) · sem incluir serviços adicionais',`<input class="control row-acordo" type="number" min="0" step="0.01" value="${Math.max(0,roundMoney(Number(item?.acordo||0)-serviceBonusTotal(services)))}">`)}${perfilAtual==='SUPERVISOR'?field('Passagens/Ajuda de custo (R$)',`<input class="control row-ajuda-custo" type="number" min="0" step="0.01" list="passagens-ajuda-valores" value="${Number(item?.ajudaCusto)||0}" ${isFinancialEditingLocked(serviceDate,item)&&!isApprovedFinancial(serviceDate,cid,'Passagem / ajuda de custo')?'readonly title="Valor confirmado pelo Financeiro"':''}>`):''}</div>
  <div class="row-extra-panel section ${extraEnabled?'':'hidden'}"><div class="notice info">Informe o valor da extra realizado pelo colaborador. A categoria identifica o tipo de extra, mas não define o valor. O registro é separado da presença normal.</div><div class="form-grid">
  ${field('Obra / Serviço da extra',extraWorkSearchMarkup(workId))}
  ${field('Observação da extra',`<input class="control row-extra-obs" maxlength="2000" value="${escapeHtml(extraObservation)}" placeholder="Opcional">`)}
@@ -970,7 +973,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
           extraAmount.min=active?'0.01':'0';
         }
         const extra=moneyValue('.row-extra-value');
-        const ordinary=presence(status.value)?Math.max(0,Number(card.dataset.financeiroOriginal)||0)+moneyValue('.row-acordo')+moneyValue('.row-ajuda-custo')+moneyValue('.row-noturno'):0;
+        const ordinary=presence(status.value)?Math.max(0,Number(card.dataset.financeiroOriginal)||0)+moneyValue('.row-acordo')+[...card.querySelectorAll('.service-bonus')].reduce((sum,el)=>sum+Math.max(0,Number(el.value)||0),0)+moneyValue('.row-ajuda-custo')+moneyValue('.row-noturno'):0;
         const sum=roundMoney(extra+ordinary);
         if(total)total.textContent=sum.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
         panel?.classList.toggle('hidden',!active);
@@ -994,13 +997,14 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
       for(const selector of ['.row-acordo','.row-ajuda-custo','.row-noturno']){
         const control=field(selector);if(control){control.addEventListener('input',updateTotal);control.addEventListener('change',updateTotal);}
       }
+      card.addEventListener('input',e=>{if(e.target?.classList?.contains('service-bonus'))updateTotal();});
+      card.addEventListener('change',updateTotal);
       updateTotal();
     });
   }
   function validateAgreementObservations(items,scope=document){
-    if(perfilAtual!=='SUPERVISOR')return true;
     for(const item of items){
-      if(!(Number(item.acordo)>0))continue;
+      if(!(roundMoney(Number(item.acordo||0)-serviceBonusTotal(item.servicos))>0)||perfilAtual!=='SUPERVISOR')continue;
       const row=[...scope.querySelectorAll('.person-card')].find(el=>String(el.dataset.person)===String(item.colaboradorId));
       const observation=row?.querySelector('.row-obs');
       if(observation?.value.trim())continue;
@@ -1041,7 +1045,9 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
                 obraId:work?.id||'',
                 periodo:r.querySelector('.service-period').value,
                 extra:additional?(r.querySelector('.service-extra')?.value||'Não'):'Não',
-                extraIndependente:additional&&Boolean(r.querySelector('.service-extra-independent')?.checked)
+                extraIndependente:additional&&Boolean(r.querySelector('.service-extra-independent')?.checked),
+                acordo:additional?roundMoney(Number(r.querySelector('.service-bonus')?.value)||0):0,
+                acordoObs:additional?(r.querySelector('.service-bonus-obs')?.value||'').trim():''
               };
             }),
             category=row.querySelector('.row-extra')?.value||'Não',
@@ -1059,7 +1065,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
         obraId:servicos[0]?.obraId||'',financeAdjusted:row.dataset.financeAdjusted==='true',
         financeiro:Math.max(0,Number(row.dataset.financeiroOriginal)||0),
         noturno:Number(row.querySelector('.row-noturno').value)||0,
-        acordo:Number(row.querySelector('.row-acordo').value)||0,
+        acordo:roundMoney((Number(row.querySelector('.row-acordo').value)||0)+serviceBonusTotal(servicos)),
         ajudaCusto:Number(row.querySelector('.row-ajuda-custo')?.value??row.dataset.ajudaCusto)||0
       };
     });
@@ -1080,14 +1086,16 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
     input.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};
   }
   function validServices(items,unit){
-    for(const i of items){if(!presence(i.status))continue;const ss=i.servicos;
+    for(const i of items){const ss=i.servicos||[];
+      if(ss.some(s=>!Number.isFinite(Number(s.acordo||0))||Number(s.acordo||0)<0||Number(s.acordo||0)>10000000||Number(s.acordo)>0&&!String(s.acordoObs||'').trim())||Number(i.acordo)<serviceBonusTotal(ss)){toast('Informe valor válido e justificativa para cada bonificação de serviço adicional.',true);return false;}
+      if(!presence(i.status)){if(serviceBonusTotal(ss)>0){toast('Retire a bonificação por serviço para apontar falta ou atestado.',true);return false;}continue;}
       if(!ss.length||ss.some((x,index)=>!x.obraId||!obraById(x.obraId)||(index===0&&obraById(x.obraId).unidade!==unit))){toast('Selecione a obra principal da unidade convocada e serviços adicionais cadastrados de qualquer unidade.',true);return false;}
       if(new Set(ss.map(x=>x.obraId+'|'+x.periodo)).size!==ss.length){toast('Há um serviço repetido no mesmo período para o colaborador.',true);return false;}
       if(ss.slice(1).some(x=>!EXTRA_OPTIONS.includes(x.extra||'Não'))){
         toast('Selecione uma categoria válida na lista suspensa de extra do serviço adicional.',true);return false;
       }
-      if(ss.slice(1).some(x=>x.extraIndependente&&(x.extra||'Não')==='Não')){
-        toast('Serviço independente exige selecionar uma extra para a respectiva obra. Se for rateio normal, desmarque a opção independente.',true);return false;
+      if(ss.slice(1).some(x=>x.extraIndependente&&(x.extra||'Não')==='Não'&&!(Number(x.acordo)>0))){
+        toast('Serviço independente exige uma extra ou bonificação para a respectiva obra. Se for rateio normal, desmarque a opção independente.',true);return false;
       }
     }return true;
   }
@@ -1137,7 +1145,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
       const cls=target?.classList;
       if(!cls)return null;
       if(['row-extra','row-extra-value','row-extra-work','row-extra-work-search','row-extra-obs'].some(x=>cls.contains(x)))return 'Extra';
-      if(cls.contains('row-acordo'))return 'Bonificação';
+      if(cls.contains('row-acordo')||cls.contains('service-bonus')||cls.contains('service-bonus-obs'))return 'Bonificação';
       if(cls.contains('row-ajuda-custo'))return 'Passagem / ajuda de custo';
       if(cls.contains('row-noturno'))return 'Adicional noturno';
       return null;
@@ -1195,7 +1203,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
           n(x.valorExtraOriginal)!==n(external.valorExtraOriginal)))fields.add('Extra');
         if(x&&Boolean(x.enabled)!==Boolean(external)&&
           !(x.enabled&&!external&&String(x.extra)===String(saved.extra)&&saved.extra!=='Não'))fields.add('Extra');
-        if(n(item.acordo)!==n(saved.acordo))fields.add('Bonificação');
+        if(n(item.acordo)!==n(saved.acordo)||serviceBonusSignature(item.servicos)!==serviceBonusSignature(saved.servicos))fields.add('Bonificação');
         if(n(item.ajudaCusto)!==n(saved.ajudaCusto))fields.add('Passagem / ajuda de custo');
         if(n(item.noturno)!==n(saved.noturno))fields.add('Adicional noturno');
         if(fields.size)retroFinancialEdits.set(id,fields);
@@ -1335,7 +1343,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
             item.valorExtraDisponivel=saved.valorExtraDisponivel;
             delete item.extraLancamento;
           }
-          if(!edited.has('Bonificação'))item.acordo=saved.acordo;
+          if(!edited.has('Bonificação')&&serviceBonusSignature(item.servicos)===serviceBonusSignature(saved.servicos))item.acordo=saved.acordo;
           if(!edited.has('Passagem / ajuda de custo'))item.ajudaCusto=saved.ajudaCusto;
           if(!edited.has('Adicional noturno'))item.noturno=saved.noturno;
           item.financeiro=saved.financeiro; // Complemento segue controlado pelo Financeiro.
@@ -1377,7 +1385,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
       const expected=itens.map(i=>({
         colaboradorId:String(i.colaboradorId),dataServico,unidade:unidade.value,
         turno:turnoRetro,supervisor:responsavel,status:i.status,
-        servicos:(i.servicos||[]).map(s=>({obraId:String(s.obraId||''),periodo:s.periodo||'Integral'})),
+        servicos:(i.servicos||[]).map(s=>({obraId:String(s.obraId||''),periodo:s.periodo||'Integral',extra:s.extra||'Não',extraIndependente:Boolean(s.extraIndependente),acordo:Number(s.acordo)||0,acordoObs:s.acordoObs||''})),
         valorExtraDisponivel:Number(i.valorExtraDisponivel||0),
         acordo:Number(i.acordo||0),ajudaCusto:Number(i.ajudaCusto||0),
         noturno:Number(i.noturno||0)
@@ -1839,7 +1847,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
         for(const [b,w] of dailyWeights)blocks.daily[b]=Math.max(blocks.daily[b]||0,roundMoney(dayCost(p)*(avulsoDiaria===null?w:avulsoDiaria*w/(weightSum||1))));
         const sb=servicosRateio.filter(s=>clean(obraById(s.obraId)?.unidade||c.unidade)==='SEBRAE');
         const nightParts=splitMoneyExactly(isPresent?nocturnal(i,c):0,sb.length);
-        const bonusParts=splitMoneyExactly(isPresent?i.acordo:0,servicosRateio.length);
+        const bonusParts=splitMoneyExactly(isPresent?Math.max(0,roundMoney(Number(i.acordo||0)-serviceBonusTotal(ss))):0,servicosRateio.length);
         const travelParts=splitMoneyExactly(isPresent?i.ajudaCusto:0,servicosRateio.length);
         for(const s of ss){
           const key=s.obraId||'unassigned_'+c.unidade;
@@ -1853,6 +1861,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
             row.extra+=roundMoney(dayCost(p)*extraMultiplier(s.extra));
             row.extras.add(s.extra);
           }
+          if(isPresent)row.bonus+=Number(s.acordo)||0;
           const rateioIndex=servicosRateio.indexOf(s),nightIndex=sb.indexOf(s);
           if(nightIndex>=0)row.night+=nightParts[nightIndex];
           if(rateioIndex>=0){
@@ -1947,7 +1956,7 @@ function extraWorkOptions(selected=""){const works=OBRAS.filter(o=>o&&o.id).slic
     return [...map.values()];
   }
   function financialSummaryRows(rows=financialEntries()){return globalThis.APROARFinanceConsolidado.summarize(rows);}
-  function adjustPayment(row,field,value){if(onlineSaving||onlineQueued)return showToast('Aguarde a gravação em andamento.',true);const data={financeiro:row.finance,noturno:row.night,acordo:row.bonus,ajudaCusto:row.ajudaCusto};data[field]=Math.max(0,Number(value)||0);for(const [index,i] of row.refs.entries()){i.financeiro=index===0?roundMoney(data.financeiro):0;i.noturno=index===0&&row.units.has('SEBRAE')?roundMoney(data.noturno):0;i.acordo=index===0?roundMoney(data.acordo):0;i.ajudaCusto=index===0?roundMoney(data.ajudaCusto):0;i.financeAdjusted=true;}saveFinancialUpdates(row.refs);}
+  function adjustPayment(row,field,value){if(onlineSaving||onlineQueued)return showToast('Aguarde a gravação em andamento.',true);const data={financeiro:row.finance,noturno:row.night,acordo:row.bonus,ajudaCusto:row.ajudaCusto};data[field]=Math.max(0,Number(value)||0);if(roundMoney(data.acordo)<roundMoney(row.refs.reduce((sum,ref)=>sum+serviceBonusTotal(ref.servicos),0)))return showToast('O total não pode ser menor que as bonificações vinculadas a serviços. Corrija a distribuição no apontamento.',true);for(const [index,i] of row.refs.entries()){i.financeiro=index===0?roundMoney(data.financeiro):0;i.noturno=index===0&&row.units.has('SEBRAE')?roundMoney(data.noturno):0;i.acordo=serviceBonusTotal(i.servicos)+(index===0?roundMoney(data.acordo-row.refs.reduce((sum,ref)=>sum+serviceBonusTotal(ref.servicos),0)):0);i.ajudaCusto=index===0?roundMoney(data.ajudaCusto):0;i.financeAdjusted=true;}saveFinancialUpdates(row.refs);}
   function financialCycle(ref=isoToday(),offset=0){
     const d=dateLocal(ref),n=(d.getDay()+6)%7;
     d.setDate(d.getDate()-n+offset*7);                    // Segunda
@@ -2298,7 +2307,7 @@ function renderEquipeDia(){
    const numbers=['valorExtraDisponivel','financeiro','noturno','acordo','ajudaCusto'];
    if(numbers.some(k=>amount(item?.[k])!==amount(saved[k])))return true;
    if(['status','observacao','tipoDiariaAvulso'].some(k=>String(item?.[k]??'')!==String(saved[k]??'')))return true;
-   const canonical=xs=>JSON.stringify((xs||[]).map(x=>[String(x.obraId||''),String(x.periodo||'Integral'),String(x.extra||'Não'),Boolean(x.extraIndependente)]));
+   const canonical=xs=>JSON.stringify((xs||[]).map(x=>[String(x.obraId||''),String(x.periodo||'Integral'),String(x.extra||'Não'),Boolean(x.extraIndependente),serviceBonusKey(x)]));
    if(canonical(item?.servicos)!==canonical(saved.servicos))return true;
    const extra=extraRecordFor(portalDate,id,supervisorAtual),draftExtra=item?.extraLancamento||{};
    if(Boolean(draftExtra.enabled)!==Boolean(extra))return true;
@@ -2327,7 +2336,7 @@ function renderEquipeDia(){
    const currentExtra=extraRecordFor(portalDate,id,supervisorAtual);
    const enteredExtra=amount(item?.valorExtraDisponivel);
    if(enteredExtra!==amount(saved.valorExtraDisponivel)&&enteredExtra!==amount(currentExtra?.valorExtraOriginal))fields.add('Extra');
-   if(amount(item?.acordo)!==amount(saved.acordo))fields.add('Bonificação');
+   if(amount(item?.acordo)!==amount(saved.acordo)||serviceBonusSignature(item?.servicos)!==serviceBonusSignature(saved.servicos))fields.add('Bonificação');
    if(amount(item?.ajudaCusto)!==amount(saved.ajudaCusto))fields.add('Passagem / ajuda de custo');
    if(amount(item?.noturno)!==amount(saved.noturno))fields.add('Adicional noturno');
    if(amount(item?.financeiro)!==amount(saved.financeiro))fields.add('Complemento financeiro');
@@ -2352,7 +2361,7 @@ function renderEquipeDia(){
  const markFinancial=(id,target)=>{
    const field=target?.classList,cls=field?.contains('row-extra')||field?.contains('row-extra-value')||
      field?.contains('row-extra-work')||field?.contains('row-extra-work-search')||field?.contains('row-extra-obs')?'Extra':
-     field?.contains('row-acordo')?'Bonificação':
+     (field?.contains('row-acordo')||field?.contains('service-bonus')||field?.contains('service-bonus-obs'))?'Bonificação':
      field?.contains('row-ajuda-custo')?'Passagem / ajuda de custo':
      field?.contains('row-noturno')?'Adicional noturno':null;
    if(!field||!id||!cls)return;
@@ -2367,7 +2376,7 @@ function renderEquipeDia(){
    keep('Extra','extra');
    keep('Extra','valorExtraOriginal');
    keep('Extra','valorExtraDisponivel');
-   keep('Bonificação','acordo');
+   if(serviceBonusSignature(item.servicos)===serviceBonusSignature(saved.servicos))keep('Bonificação','acordo');
    keep('Passagem / ajuda de custo','ajudaCusto');
    keep('Adicional noturno','noturno');
    // O complemento do Financeiro jamais é convertido em campo editável pelo Supervisor.
@@ -2591,9 +2600,9 @@ function renderEquipeDia(){
         dataServico:String(conv?.dataServico||''),
         unidade:String(conv?.unidade||''),
         turno:String(conv?.turno||''),
-        servicos:(item.servicos||[]).map(x=>
+        acordo:roundMoney(Number(item.acordo)||0),servicos:(item.servicos||[]).map(x=>
           String(x.obraId)+'|'+String(x.periodo||'Integral')+'|'+
-          String(x.extra||'Não')+'|'+Boolean(x.extraIndependente)).sort()
+          String(x.extra||'Não')+'|'+Boolean(x.extraIndependente)+'|'+serviceBonusKey(x)).sort()
       };
     });
     const verifyDayServices=confirmed=>expectedPoints.every(target=>{
@@ -2609,8 +2618,8 @@ function renderEquipeDia(){
       if(!saved)return false;
       const services=(saved.servicos||[]).map(x=>
         String(x.obraId)+'|'+String(x.periodo||'Integral')+'|'+
-        String(x.extra||'Não')+'|'+Boolean(x.extraIndependente)).sort();
-      return JSON.stringify(services)===JSON.stringify(target.servicos);
+        String(x.extra||'Não')+'|'+Boolean(x.extraIndependente)+'|'+serviceBonusKey(x)).sort();
+      return roundMoney(Number(saved.acordo)||0)===target.acordo&&JSON.stringify(services)===JSON.stringify(target.servicos);
     });
     audit('Apontamento da equipe',portalDate);if(!saveData(()=>{
       dayUnsavedDrafts.delete(dayKey);
@@ -3645,7 +3654,7 @@ function renderEquipeDia(){
   function retroactiveRecordsConfirmed(confirmed,expected){
     if(!confirmed||!Array.isArray(confirmed.convocacoes)||!Array.isArray(confirmed.apontamentos)||!expected?.length)return false;
     const cents=v=>Math.round((Number(v)||0)*100);
-    const serviceKeys=ss=>(ss||[]).map(s=>String(s.obraId||'')+'|'+String(s.periodo||'Integral')+'|'+String(s.extra||'Não')+'|'+Boolean(s.extraIndependente)).sort().join(';');
+    const serviceKeys=ss=>(ss||[]).map(s=>String(s.obraId||'')+'|'+String(s.periodo||'Integral')+'|'+String(s.extra||'Não')+'|'+Boolean(s.extraIndependente)+'|'+serviceBonusKey(s)).sort().join(';');
     return expected.every(target=>{
       const conv=confirmed.convocacoes.find(c=>c.dataServico===target.dataServico&&
         c.supervisor===target.supervisor&&c.unidade===target.unidade&&
