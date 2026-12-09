@@ -6910,17 +6910,17 @@ function detect(text) {
 __name(detect, "detect");
 var unidadeCard = /* @__PURE__ */ __name((card) => detect(card.name) || detect(card.desc) || "N\xC3O IDENTIFICADA", "unidadeCard");
 var URL_TRELLO_API = "https://api.trello.com/1/boards/TX8hGvmI?fields=id,name&lists=all&cards=all&card_fields=id,idList,name,desc,closed&list_fields=id,name,closed";
-async function lerJSONTrello(url, fetcher) {
+async function lerJSONTrello(url, fetcher, authorization = "") {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 16e3);
   try {
     let res;
     try {
-      res = await fetcher(url, { signal: ctrl.signal, headers: { accept: "application/json" } });
+      res = await fetcher(url, { signal: ctrl.signal, redirect: authorization ? "error" : "follow", headers: { accept: "application/json", ...(authorization ? { Authorization: authorization } : {}) } });
     } catch (e) {
       throw Error(e?.name === "AbortError" ? "O Trello demorou mais de 16 segundos para responder." : "N\xE3o foi poss\xEDvel estabelecer a conex\xE3o entre a Cloudflare e o Trello.");
     }
-    if (!res.ok) throw Error("O Trello retornou HTTP " + res.status + ".");
+    if (!res.ok) throw Object.assign(Error("O Trello retornou HTTP " + res.status + "."), { trelloStatus: res.status });
     const size = Number(res.headers.get("content-length") || 0);
     if (size > 14e6) throw Error("Quadro Trello muito grande.");
     const mime = res.headers.get("content-type") || "";
@@ -6938,22 +6938,28 @@ async function lerJSONTrello(url, fetcher) {
   }
 }
 __name(lerJSONTrello, "lerJSONTrello");
-async function consultarTrello(fetcher = fetch) {
-  const candidates = [{ url: URL_TRELLO_API, source: "api.trello.com" }, { url: URL_TRELLO, source: "trello.com" }];
-  const errors = [];
+async function consultarTrello(fetcher = fetch, env = {}) {
+  const key = String(env.TRELLO_API_KEY || "").trim(), token = String(env.TRELLO_API_TOKEN || "").trim();
+  if (Boolean(key) !== Boolean(token) || (key && (!/^[A-Za-z0-9_-]+$/.test(key) || !/^[A-Za-z0-9_-]+$/.test(token))))
+    throw Object.assign(Error("Configuração Trello incompleta ou inválida. Confira os segredos TRELLO_API_KEY e TRELLO_API_TOKEN no Cloudflare."), { status: 503, code: "TRELLO_AUTH_CONFIG" });
+  const authorization = key ? 'OAuth oauth_consumer_key="' + key + '", oauth_token="' + token + '"' : "";
+  const candidates = authorization ? [{ url: URL_TRELLO_API, source: "api.trello.com" }] : [{ url: URL_TRELLO_API, source: "api.trello.com" }, { url: URL_TRELLO, source: "trello.com" }];
+  const errors = []; let denied = false;
   for (const c of candidates) {
     try {
-      const data = await lerJSONTrello(c.url, fetcher);
+      const data = await lerJSONTrello(c.url, fetcher, authorization);
       return {
         origem: c.source,
         lists: data.lists.filter((x2) => !x2.closed).map((x2) => ({ id: String(x2.id), name: String(x2.name || "") })),
         cards: data.cards.filter((x2) => !x2.closed).map((x2) => ({ id: String(x2.id), idList: String(x2.idList), name: String(x2.name || "").slice(0, 480), desc: String(x2.desc || "").slice(0, 6e3) }))
       };
     } catch (e) {
+      if ([401,403].includes(e?.trelloStatus)) denied = true;
       console.warn("APROAR Trello read fallback:", c.source, String(e?.message || "").slice(0, 180));
       errors.push(c.source + ": " + String(e?.message || "falha desconhecida"));
     }
   }
+  if (denied) throw Object.assign(Error(authorization ? "O Trello recusou a autorização. Confira se o token está válido e se a conta tem acesso ao quadro do APROAR. Nenhuma obra foi apagada." : "O quadro do Trello exige autorização. Configure os segredos TRELLO_API_KEY e TRELLO_API_TOKEN no Cloudflare. Nenhuma obra foi apagada."), { status: 503, code: "TRELLO_AUTH_REQUIRED" });
   throw Object.assign(Error("Falha ao consultar o Trello. " + errors.join(" | ").slice(0, 480)), { status: 502 });
 }
 __name(consultarTrello, "consultarTrello");
@@ -7017,8 +7023,8 @@ function planejar(works, cards) {
   return { updates, inserts, skipped, unchanged };
 }
 __name(planejar, "planejar");
-async function sincronizarTrello(sql, filter = {}, fetcher = fetch) {
-  const board = await consultarTrello(fetcher), selected = selecionar(board, filter);
+async function sincronizarTrello(sql, filter = {}, fetcher = fetch, env = {}) {
+  const board = await consultarTrello(fetcher, env), selected = selecionar(board, filter);
   if (selected.cards.length > 450) throw Object.assign(Error("Lista extensa demais para uma grava\xE7\xE3o \xFAnica."), { status: 413 });
   const current = await sql`SELECT id,nome,unidade,trello_card_id,trello_list_id,trello_unidade_manual FROM obras`;
   const p2 = planejar(current.map((x2) => ({ ...x2 })), selected.cards);
@@ -7143,7 +7149,7 @@ var worker_default = {
         const sql = ys(env.DATABASE_URL);
         if (path === "/api/trello/lists" && request.method === "GET") {
           if (session.role !== "CONTROLADORIA") return json({ error: "Somente a Controladoria pode consultar as listas do Trello." }, 403);
-          const board = await consultarTrello();
+          const board = await consultarTrello(fetch, env);
           return json({ lists: board.lists, cards: board.cards.map((c) => ({ id: c.id, idList: c.idList, name: c.name, unidade: unidadeCard(c) })) });
         }
         if (path === "/api/trello/sync" && request.method === "POST") {
@@ -7153,7 +7159,7 @@ var worker_default = {
           const payload = await bodyJSON(request);
           if (!payload || typeof payload !== "object" || Object.keys(payload).some((x2) => !["listId", "cardId"].includes(x2))) return json({ error: "Solicita\xE7\xE3o de sincroniza\xE7\xE3o inv\xE1lida." }, 400);
           for (const field2 of ["listId", "cardId"]) if (payload[field2] != null && (typeof payload[field2] !== "string" || payload[field2].length > 128)) return json({ error: "Identificador do Trello inv\xE1lido." }, 400);
-          const result = await sincronizarTrello(sql, { listId: payload.listId, cardId: payload.cardId });
+          const result = await sincronizarTrello(sql, { listId: payload.listId, cardId: payload.cardId }, fetch, env);
           return json({ ok: true, ...result });
         }
         const readOptions = session.role === "FINANCEIRO" ? { includeAudit: false } : session.role === "SUPERVISOR" ? { auditUser: session.user } : {};
@@ -7755,7 +7761,7 @@ var worker_default = {
         const r = await sql`SELECT sincronizado_obras_em,ultima_tentativa_obras_em FROM trello_snapshot WHERE snapshot_id=1`;
         const last = r[0]?.sincronizado_obras_em || r[0]?.ultima_tentativa_obras_em;
         if (last && Date.now() - new Date(last).getTime() < 11.5 * 60 * 60 * 1e3) return;
-        await sincronizarTrello(sql);
+        await sincronizarTrello(sql, {}, fetch, env);
       } catch (e) {
         console.error("Falha na sincroniza\xE7\xE3o Trello:", String(e?.message || e));
       }
