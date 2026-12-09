@@ -6910,15 +6910,34 @@ function detect(text) {
 __name(detect, "detect");
 var unidadeCard = /* @__PURE__ */ __name((card) => detect(card.name) || detect(card.desc) || "N\xC3O IDENTIFICADA", "unidadeCard");
 var URL_TRELLO_API = "https://api.trello.com/1/boards/TX8hGvmI?fields=id,name&lists=all&cards=all&card_fields=id,idList,name,desc,closed&list_fields=id,name,closed";
-async function lerJSONTrello(url, fetcher, authorization = "") {
+async function lerJSONTrello(url, fetcher, authorization = "", queryAuth = null) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 16e3);
   try {
     let res;
     try {
-      res = await fetcher(url, { signal: ctrl.signal, redirect: authorization ? "error" : "follow", headers: { accept: "application/json", ...(authorization ? { Authorization: authorization } : {}) } });
+      const authenticated = Boolean(authorization || queryAuth);
+      let next = new URL(url);
+      for(let redirects=0;redirects<=3;redirects++){
+        if(authenticated){
+          if(next.origin!=="https://api.trello.com" || !/^\/1\/boards\/[A-Za-z0-9]+\/?$/.test(next.pathname) || next.username || next.password)
+            throw Object.assign(Error("Redirecionamento do Trello não autorizado."),{trelloSafe:true});
+          if(queryAuth){next.searchParams.set("key",queryAuth.key);next.searchParams.set("token",queryAuth.token);}
+        }
+        res = await fetcher(next.toString(), { signal: ctrl.signal, redirect: authenticated ? "manual" : "follow", headers: { accept: "application/json", ...(authorization ? { Authorization: authorization } : {}) } });
+        if(!authenticated || ![301,302,303,307,308].includes(res.status)) break;
+        const location=res.headers.get("location");
+        if(!location || redirects===3)throw Object.assign(Error("Redirecionamento do Trello não concluído."),{trelloSafe:true});
+        const dest=new URL(location,next);
+        if(dest.origin!=="https://api.trello.com" || !/^\/1\/boards\/[A-Za-z0-9]+\/?$/.test(dest.pathname) || dest.username || dest.password)
+          throw Object.assign(Error("Redirecionamento do Trello para endereço não autorizado."),{trelloSafe:true});
+        const prev=new URL(URL_TRELLO_API);
+        dest.search=prev.search;
+        next=dest;
+      }
     } catch (e) {
-      throw Error(e?.name === "AbortError" ? "O Trello demorou mais de 16 segundos para responder." : "N\xE3o foi poss\xEDvel estabelecer a conex\xE3o entre a Cloudflare e o Trello.");
+      if(e?.trelloSafe)throw e;
+      throw Object.assign(Error(e?.name === "AbortError" ? "O Trello demorou mais de 16 segundos para responder." : "Não foi possível estabelecer a conexão entre a Cloudflare e o Trello."),{trelloTransport:true});
     }
     if (!res.ok) throw Object.assign(Error("O Trello retornou HTTP " + res.status + "."), { trelloStatus: res.status });
     const size = Number(res.headers.get("content-length") || 0);
@@ -6943,11 +6962,11 @@ async function consultarTrello(fetcher = fetch, env = {}) {
   if (Boolean(key) !== Boolean(token) || (key && (!/^[A-Za-z0-9_-]+$/.test(key) || !/^[A-Za-z0-9_-]+$/.test(token))))
     throw Object.assign(Error("Configuração Trello incompleta ou inválida. Confira os segredos TRELLO_API_KEY e TRELLO_API_TOKEN no Cloudflare."), { status: 503, code: "TRELLO_AUTH_CONFIG" });
   const authorization = key ? 'OAuth oauth_consumer_key="' + key + '", oauth_token="' + token + '"' : "";
-  const candidates = authorization ? [{ url: URL_TRELLO_API, source: "api.trello.com" }] : [{ url: URL_TRELLO_API, source: "api.trello.com" }, { url: URL_TRELLO, source: "trello.com" }];
+  const candidates = authorization ? [{ url: URL_TRELLO_API, source: "api.trello.com (autorização)", authorization }, { url: URL_TRELLO_API, source: "api.trello.com (alternativa)", queryAuth:{key,token} }] : [{ url: URL_TRELLO_API, source: "api.trello.com" }, { url: URL_TRELLO, source: "trello.com" }];
   const errors = []; let denied = false;
   for (const c of candidates) {
     try {
-      const data = await lerJSONTrello(c.url, fetcher, authorization);
+      const data = await lerJSONTrello(c.url, fetcher, c.authorization || "", c.queryAuth || null);
       return {
         origem: c.source,
         lists: data.lists.filter((x2) => !x2.closed).map((x2) => ({ id: String(x2.id), name: String(x2.name || "") })),
@@ -6955,6 +6974,7 @@ async function consultarTrello(fetcher = fetch, env = {}) {
       };
     } catch (e) {
       if ([401,403].includes(e?.trelloStatus)) denied = true;
+      if(e?.trelloStatus===429)throw Object.assign(Error("O Trello limitou temporariamente as consultas. Tente novamente em alguns instantes."),{status:503,code:"TRELLO_RATE_LIMIT"});
       console.warn("APROAR Trello read fallback:", c.source, String(e?.message || "").slice(0, 180));
       errors.push(c.source + ": " + String(e?.message || "falha desconhecida"));
     }
