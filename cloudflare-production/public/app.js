@@ -785,7 +785,8 @@
       if(!persistedConv||!persisted)return false;
       return itens.every(i=>{
         const saved=persisted.itens?.find(x=>String(x.colaboradorId)===String(i.colaboradorId));
-        if(!saved)return false;
+        if(!saved||saved.status!==i.status)return false;
+        if(['Falta','Atestado'].includes(i.status))return true;
         return roundMoney(Number(saved.acordo)||0)===roundMoney(Number(i.acordo)||0)&&JSON.stringify((saved.servicos||[]).map(serviceKey).sort())===
           JSON.stringify((i.servicos||[]).map(serviceKey).sort());
       });
@@ -2410,7 +2411,7 @@ function renderEquipeDia(){
    const draft={items:new Map(items.map(item=>[item.colaboradorId,item])),extra,unit:portalUnit,
      dirtyIds:[...dayTouchedIds],dirtyFinancial:Object.fromEntries([...dayFinancialEdits].map(([id,fields])=>[id,[...fields]]))};
    dayUnsavedDrafts.set(dayKey,draft);
-   persistDayDraftFromMemory();
+   return persistDayDraftFromMemory();
  };
  const persistDayDraftFromMemory=()=>{
    const draft=dayUnsavedDrafts.get(dayKey);if(!draft)return false;
@@ -2587,11 +2588,24 @@ function renderEquipeDia(){
    showToast('Colaborador incluído no formulário, ainda não salvo. Confira os dados e clique em “Salvar apontamento do dia”.');
  };
  $('#day-form').noValidate=true;
- $('#day-form').onsubmit=e=>{
+ $('#day-form').onsubmit=async e=>{
   e.preventDefault();
+  if(onlineQueued||onlineSaving)return;
   try{
     if(portalDate>isoToday())return toast('Não é possível apontar uma data futura.',true);
-    snapshotDayDraft();
+    const draftSaved=snapshotDayDraft();
+    if(!onlineWritable){
+      if(!draftSaved)return showToast('Não foi possível preservar o rascunho. Nenhum envio realizado.',true);
+      const priorVersion=onlineVersion;
+      const fresh=await refreshBlockedWriteSession();
+      if(!fresh)return;
+      const changed=fresh.version!==priorVersion;
+      dayPendingAdds.clear();dayUnsavedDrafts.delete(dayKey);
+      applyOnline(fresh);
+      render();
+      const message=changed?'Gravação restabelecida. O banco foi atualizado: use Recuperar rascunho para conferência, revise os valores e salve novamente.':'Gravação restabelecida. Rascunho recuperado: confira os campos e clique em Salvar novamente.';
+      showToast(message);showSaveFeedback(message);return;
+    }
     const allItems=readPersonRows([...people.keys()]);
    // Somente fichas realmente editadas (ou ainda não apontadas) são enviadas.
    // Fichas já confirmadas e intactas não consomem autorizações financeiras.
@@ -2615,7 +2629,7 @@ function renderEquipeDia(){
         dataServico:String(conv?.dataServico||''),
         unidade:String(conv?.unidade||''),
         turno:String(conv?.turno||''),
-        acordo:roundMoney(Number(item.acordo)||0),servicos:(item.servicos||[]).map(x=>
+        status:item.status,acordo:roundMoney(Number(item.acordo)||0),servicos:(item.servicos||[]).map(x=>
           String(x.obraId)+'|'+String(x.periodo||'Integral')+'|'+
           String(x.extra||'Não')+'|'+Boolean(x.extraIndependente)+'|'+serviceBonusKey(x)).sort()
       };
@@ -2630,7 +2644,8 @@ function renderEquipeDia(){
       if(!conv)return false;
       const ap=(confirmed?.apontamentos||[]).find(a=>String(a.convocacaoId)===String(conv.id));
       const saved=ap?.itens?.find(i=>String(i.colaboradorId)===target.colaboradorId);
-      if(!saved)return false;
+      if(!saved||saved.status!==target.status)return false;
+      if(['Falta','Atestado'].includes(target.status))return true;
       const services=(saved.servicos||[]).map(x=>
         String(x.obraId)+'|'+String(x.periodo||'Integral')+'|'+
         String(x.extra||'Não')+'|'+Boolean(x.extraIndependente)+'|'+serviceBonusKey(x)).sort();
@@ -2862,10 +2877,16 @@ function renderEquipeDia(){
       }
       return true;
     };
-    form.onsubmit=e=>{
+    const recoverConvocationSession=async()=>{
+      if(!storeConvDraft()){showToast('Não foi possível preservar o rascunho. Nenhum envio realizado.',true);return;}
+      const fresh=await refreshBlockedWriteSession();if(!fresh)return;
+      applyOnline(fresh);render();
+      showToast('Gravação restabelecida. Revise a equipe recuperada e confirme novamente. Nenhuma convocação foi reenviada.');
+    };
+    form.onsubmit=async e=>{
       e.preventDefault();
       if(onlineQueued||onlineSaving)return toast('Aguarde a gravação em andamento.',true);
-      if(!onlineWritable)return toast('Gravação indisponível nesta sessão.',true);
+      if(!onlineWritable)return recoverConvocationSession();
       $$('#unit-conv-people input').forEach(x=>x.checked?selected.add(x.value):selected.delete(x.value));
       const draft={
         ids:[...new Set([...selected,...avulsoDraft.map(x=>x.id)])],
@@ -2882,10 +2903,10 @@ function renderEquipeDia(){
       reviewBox.classList.remove('hidden');
       reviewBox.scrollIntoView?.({behavior:'smooth',block:'start'});
       $('#unit-conv-correct').onclick=leaveReview;
-      $('#unit-conv-final').onclick=()=>{
+      $('#unit-conv-final').onclick=async()=>{
         const approved=reviewDraft;
         if(!approved||onlineQueued||onlineSaving)return;
-        if(!onlineWritable)return toast('Gravação indisponível nesta sessão.',true);
+        if(!onlineWritable)return recoverConvocationSession();
         if(!validateReview(approved)){leaveReview();return;}
         // A primeira confirmação é somente uma prévia. Criamos a convocação
         // e os avulsos apenas aqui, após a revisão definitiva.
@@ -3605,6 +3626,32 @@ function renderEquipeDia(){
       return api('/api/bootstrap');
     }
   }
+  async function refreshBlockedWriteSession(){
+    if(onlineQueued||onlineSaving)return null;
+    const previous=onlineSession;
+    if(!previous||previous.role==='VISUALIZAR'){
+      showToast('Sessão sem autorização de gravação. Nenhum envio realizado.',true);return null;
+    }
+    onlineSaving=true;lockOnline(true);
+    try{
+      const fresh=await restoreOnlineSession();
+      if(!fresh?.session||fresh.session.role!==previous.role||fresh.session.user!==previous.user){
+        showToast('A sessão mudou. Nenhum envio realizado. Confira seu acesso.',true);return null;
+      }
+      if(fresh.writesEnabled!==true){
+        showToast('O servidor ainda não autoriza gravação. Rascunho preservado; nenhum envio realizado.',true);return null;
+      }
+      if(!fresh.state||typeof fresh.version!=='string'){
+        showToast('Não foi possível conferir os dados do servidor. Rascunho preservado.',true);return null;
+      }
+      if(previous.role==='SUPERVISOR'){
+        try{const releases=await api('/api/financial-release');financeReleaseRequests=releases.requests||[];}catch{}
+      }
+      return fresh;
+    }catch(error){
+      showToast('Não foi possível recuperar a conexão. Rascunho preservado; nenhum envio realizado.',true);return null;
+    }finally{onlineSaving=false;lockOnline(false);}
+  }
   function applyOnline(result){state=result.state;OBRAS.splice(0,OBRAS.length,...state.obras);COLABORADORES.splice(0,COLABORADORES.length,...state.colaboradores);onlineVersion=result.version;onlineSession=result.session;onlineWritable=result.writesEnabled;onlineStage=result.stage||'homologacao';onlineConfirmed=copy(state);perfilAtual=result.session.role;supervisorAtual=result.session.role==='SUPERVISOR'?result.session.user:'';}
   function lockOnline(locked){$('#app-view').inert=locked;$('#online-saving').classList.toggle('hidden',!locked);}
   function toast(message,error=false){if((onlineQueued||onlineSaving)&&!error){onlineMessage=message;return;}showToast(message,error);}
@@ -3694,7 +3741,7 @@ function renderEquipeDia(){
       const reason=!onlineSession?'Sua sessão não está autenticada. Entre novamente.':onlineSession.role==='VISUALIZAR'?'Este perfil é somente para visualização.':'A gravação está bloqueada no ambiente do Worker. Confira a autorização de escrita da produção.';
       toast(reason,true);showSaveFeedback(reason,true);
       if(typeof onFailure==='function')onFailure(reason);
-      if(!(viewAtual==='apontamento'&&apontamentoTab==='retroativo')&&!preserveConvocationForm)queueMicrotask(()=>render());
+      if(viewAtual!=='apontamento'&&!preserveConvocationForm)queueMicrotask(()=>render());
       return false;
     }
     if(onlineQueued||onlineSaving){const message='Já existe um salvamento em andamento. Aguarde a confirmação antes de enviar outro apontamento.';showToast(message,true);showSaveFeedback(message,true);if(typeof onFailure==='function')onFailure(message);return false;}
