@@ -6219,8 +6219,10 @@ function buildOperations(db, next, session, timestamp = (/* @__PURE__ */ new Dat
       if (new Set(ss2.map((s) => s.obraId + "|" + s.periodo)).size !== ss2.length) fail("Servi\xE7o repetido no mesmo per\xEDodo.");
       if (ap.i.extra === "Valor espec\xEDfico" && (!oldPoint || oldPoint.extra !== "Valor espec\xEDfico")) fail("Extra espec\xEDfico deve existir no registro original.");
     }
+    // Não validar novamente a obra de convocações históricas que não fazem parte desta alteração.
+    if (raw && !changed && !pointChanged && String(old?.obraId || "") === String(c.obraId || "")) continue;
     const work = c.obraId && works.has(String(c.obraId)) ? String(c.obraId) : [...works.values()].find((o) => o.unidade === c.unidade)?.id;
-    if (!work) fail("Cadastre ao menos uma obra para esta unidade.");
+    if (!work) fail("Cadastre ao menos uma obra para a unidade " + c.unidade + ".");
     if (!raw || changed || String(old?.obraId || "") !== String(c.obraId || "")) {
       if (raw && !own(session, c) && session.role !== "FINANCEIRO") fail("Sem permiss\xE3o para alterar convoca\xE7\xE3o.", 403);
       if (raw && session.role === "FINANCEIRO") fail("Financeiro n\xE3o altera convoca\xE7\xF5es.", 403);
